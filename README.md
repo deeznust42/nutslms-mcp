@@ -72,7 +72,9 @@ moodle-mcp login --session
 It asks for the `MoodleSession` cookie. In Chrome, on any lms.nust.edu.pk page:
 right-click, Inspect, then Application (behind the » arrow), Cookies,
 `https://lms.nust.edu.pk`, and copy the value of `MoodleSession`. When the
-session ends, sign in again in the browser and repeat. In this mode courses,
+session ends, sign in again in the browser and repeat. NUST ends idle sessions
+after an hour, so keep it busy with a cron job:
+`*/20 * * * * moodle-mcp keepalive` (use the full path from `which moodle-mcp`). In this mode courses,
 contents, assignments, grades, reading files and submitting all work;
 announcements do not yet.
 

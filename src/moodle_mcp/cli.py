@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="use a signed-in browser's MoodleSession cookie instead "
                         "(for sites that sign in through a portal, like NUST's AMS)")
     sub.add_parser("whoami", help="show the logged-in account")
+    sub.add_parser("keepalive", help="touch a browser session so it does not time out "
+                                     "(run from cron every 20 minutes)")
     sub.add_parser("courses", help="list enrolled courses")
 
     p = sub.add_parser("agenda", help="everything due, including dates hidden in documents")
@@ -102,6 +104,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         m.ensure_auth()
+        if args.cmd == "keepalive":
+            if not m.session:
+                print("Not in session mode; nothing to keep alive.")
+                return 0
+            m.ajax("core_session_touch")
+            left = m.ajax("core_session_time_remaining")["timeremaining"]
+            print(f"Session alive, {left // 60} minutes until it would time out.")
+            return 0
         if args.cmd == "whoami":
             _print(lms.whoami(m), args.json)
         elif args.cmd == "courses":
