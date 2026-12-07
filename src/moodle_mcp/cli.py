@@ -51,7 +51,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("serve", help="run the MCP server on stdio")
-    sub.add_parser("login", help="authenticate and cache a token")
+    p = sub.add_parser("login", help="authenticate and cache a token")
+    p.add_argument("--session", nargs="?", const="", metavar="COOKIE",
+                   help="use a signed-in browser's MoodleSession cookie instead "
+                        "(for sites that sign in through a portal, like NUST's AMS)")
     sub.add_parser("whoami", help="show the logged-in account")
     sub.add_parser("courses", help="list enrolled courses")
 
@@ -84,6 +87,13 @@ def main(argv: list[str] | None = None) -> int:
     m = Moodle(url=args.url)
 
     try:
+        if args.cmd == "login" and args.session is not None:
+            cookie = args.session or os.environ.get("MOODLE_SESSION") or \
+                getpass.getpass("MoodleSession cookie: ")
+            who = m.login_session(cookie)
+            print(f"Using the browser session of {who['fullname'] or 'user ' + str(who['userid'])}. "
+                  "Sign in again in the browser when it expires.")
+            return 0
         if args.cmd == "login":
             user = os.environ.get("MOODLE_USER") or input("username: ")
             pw = os.environ.get("MOODLE_PASS") or getpass.getpass("password: ")

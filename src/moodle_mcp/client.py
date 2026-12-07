@@ -164,6 +164,11 @@ class Moodle:
         self.url = (url or os.environ.get("MOODLE_URL") or DEFAULT_URL).rstrip("/")
         self.host = urllib.parse.urlparse(self.url).hostname or ""
         self.token = token or os.environ.get("MOODLE_TOKEN") or ""
+        # Browser-session mode (see web.py): the MoodleSession cookie value.
+        self.session = "" if self.token else os.environ.get("MOODLE_SESSION", "")
+        self.sesskey = ""
+        self.fullname: str | None = None
+        self._uid: int | None = None
         self.timeout = timeout
         self._ctx = _legacy_context()
         self._repairs = 0
@@ -171,12 +176,12 @@ class Moodle:
 
     # -- transport ---------------------------------------------------------
 
-    def _open(self, req: urllib.request.Request) -> bytes:
+    def _open(self, req: urllib.request.Request, want_url: bool = False):
         try:
             opener = urllib.request.build_opener(
                 urllib.request.HTTPSHandler(context=self._ctx))
             with opener.open(req, timeout=self.timeout) as r:
-                return r.read()
+                return (r.geturl(), r.read()) if want_url else r.read()
         except urllib.error.URLError as e:
             broken_chain = isinstance(e.reason, ssl.SSLCertVerificationError)
             if broken_chain and self._repairs < 2:
@@ -189,7 +194,7 @@ class Moodle:
                 bundle = _fetch_missing_intermediate(self.host, refresh=refresh)
                 if bundle:
                     self._ctx = _legacy_context(bundle)
-                    return self._open(req)
+                    return self._open(req, want_url)
                 raise MoodleError(
                     f"TLS verification failed for {self.host} and the missing "
                     f"intermediate could not be recovered: {e.reason}") from e
@@ -218,7 +223,39 @@ class Moodle:
         self.token = out["token"]
         if save:
             self._save_token()
+            self._session_path().unlink(missing_ok=True)
         return self.token
+
+    def login_session(self, cookie: str, save: bool = True) -> dict:
+        """Adopt a signed-in browser's MoodleSession cookie.
+
+        Accepts the bare value or a "MoodleSession=..." pair copied from the
+        browser. Fails if the cookie does not belong to a live session."""
+        cookie = cookie.strip()
+        m = re.search(r"MoodleSession=([^;\s]+)", cookie)
+        self.session, self.token = (m.group(1) if m else cookie), ""
+        self._start_session()
+        if save:
+            CACHE.mkdir(parents=True, exist_ok=True)
+            p = self._session_path()
+            p.write_text(json.dumps({"url": self.url, "session": self.session}))
+            p.chmod(0o600)
+            self._token_path().unlink(missing_ok=True)
+        return {"fullname": self.fullname, "userid": self._uid}
+
+    def _session_path(self) -> Path:
+        return CACHE / f"{self.host}.session.json"
+
+    def _start_session(self) -> None:
+        from . import web
+        page = self.web_get("/my/").decode("utf8", "replace")
+        try:
+            cfg = web.page_config(page)
+        except LookupError:
+            raise MoodleError(
+                "The LMS session has expired. Sign in again in your browser, then "
+                "run `moodle-mcp login --session` with the new MoodleSession cookie.")
+        self.sesskey, self._uid, self.fullname = cfg["sesskey"], cfg["userid"], cfg["fullname"]
 
     def _token_path(self) -> Path:
         return CACHE / f"{self.host}.token.json"
@@ -233,14 +270,23 @@ class Moodle:
         p = self._token_path()
         if p.exists():
             self.token = json.loads(p.read_text()).get("token", "")
-            return bool(self.token)
+            if self.token:
+                return True
+        p = self._session_path()
+        if p.exists():
+            self.session = json.loads(p.read_text()).get("session", "")
+            return bool(self.session)
         return False
 
     def ensure_auth(self) -> None:
-        """Token from env, else cache, else MOODLE_USER/MOODLE_PASS."""
-        if self.token:
+        """Token or session from env, else cache, else MOODLE_USER/MOODLE_PASS."""
+        if self.session and not self.sesskey:
+            self._start_session()
+        if self.token or self.session:
             return
         if self.load_cached_token():
+            if self.session:
+                self._start_session()
             return
         user = os.environ.get("MOODLE_USER")
         pw = os.environ.get("MOODLE_PASS")
@@ -248,8 +294,8 @@ class Moodle:
             self.login(user, pw)
             return
         raise MoodleError(
-            "No credentials. Set MOODLE_TOKEN, or MOODLE_USER + MOODLE_PASS, "
-            "or run `moodle-mcp login`.")
+            "No credentials. Run `moodle-mcp login` (or `login --session` if your "
+            "site signs in through a portal), or set MOODLE_TOKEN / MOODLE_SESSION.")
 
     # -- web services ------------------------------------------------------
 
@@ -260,6 +306,8 @@ class Moodle:
         call(..., courseids=[1, 2]) becomes courseids[0]=1&courseids[1]=2.
         """
         self.ensure_auth()
+        if self.session:
+            return self.ajax(fn, **params)
         flat: dict[str, Any] = {
             "wstoken": self.token,
             "wsfunction": fn,
@@ -296,12 +344,60 @@ class Moodle:
                 raise MoodleError(f"{out.get('errorcode')}: {out.get('message')}")
         return out
 
+    # -- browser session ---------------------------------------------------
+
+    def _web(self, path: str, data: bytes | None = None,
+             ctype: str | None = None) -> tuple[str, bytes]:
+        url = path if path.startswith("http") else f"{self.url}{path}"
+        headers = {"User-Agent": "Mozilla/5.0 moodle-mcp",
+                   "Cookie": f"MoodleSession={self.session}"}
+        if ctype:
+            headers["Content-Type"] = ctype
+        req = urllib.request.Request(url, data=data, headers=headers)
+        final, body = self._open(req, want_url=True)
+        if urllib.parse.urlparse(final).hostname != self.host or "/login/" in final:
+            raise MoodleError(
+                "The LMS session has expired. Sign in again in your browser, then "
+                "run `moodle-mcp login --session` with the new MoodleSession cookie.")
+        return final, body
+
+    def web_get(self, path: str, want_url: bool = False):
+        final, body = self._web(path)
+        return (final, body) if want_url else body
+
+    def web_post(self, path: str, data: bytes, ctype: str) -> bytes:
+        return self._web(path, data, ctype)[1]
+
+    def ajax(self, fn: str, **params: Any) -> Any:
+        """Call a function through /lib/ajax/service.php with the session."""
+        if not self.sesskey:
+            self._start_session()
+        body = json.dumps([{"index": 0, "methodname": fn, "args": params}]).encode()
+        raw = self.web_post(f"/lib/ajax/service.php?sesskey={self.sesskey}&info={fn}",
+                            body, "application/json")
+        out = self._parse(raw)
+        out = out[0] if isinstance(out, list) and out else out
+        if out.get("error"):
+            ex = out.get("exception") or {}
+            code = ex.get("errorcode") or out.get("errorcode")
+            if code == "servicenotavailable":
+                raise MoodleError(
+                    f"{fn} is not available with a browser session on this site")
+            raise MoodleError(f"{code}: {ex.get('message') or out.get('error')}")
+        return out.get("data")
+
     # -- convenience -------------------------------------------------------
 
     @property
     def siteinfo(self) -> dict:
         if self._siteinfo is None:
-            self._siteinfo = self.call("core_webservice_get_site_info")
+            if self.session:
+                self.ensure_auth()
+                self._siteinfo = {"fullname": self.fullname, "userid": self._uid,
+                                  "siteurl": self.url, "functions": [],
+                                  "sitename": None, "username": None}
+            else:
+                self._siteinfo = self.call("core_webservice_get_site_info")
         return self._siteinfo
 
     @property
@@ -313,8 +409,13 @@ class Moodle:
         return any(f["name"] == fn for f in self.siteinfo.get("functions", []))
 
     def download(self, fileurl: str, dest: Path) -> Path:
-        """Download a pluginfile URL, authenticating via token."""
+        """Download a pluginfile URL, authenticating via token or session."""
         self.ensure_auth()
+        if self.session:
+            url = fileurl.replace("/webservice/pluginfile.php", "/pluginfile.php")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(self.web_get(url))
+            return dest
         sep = "&" if "?" in fileurl else "?"
         req = urllib.request.Request(f"{fileurl}{sep}token={self.token}",
                                      headers={"User-Agent": UA})

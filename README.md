@@ -60,6 +60,22 @@ It asks for your LMS username and password, then caches a token in
 site's address in front:
 `MOODLE_URL=https://lms.your-university.edu moodle-mcp login`
 
+**NUST students:** since December 2026 NUST signs you in through AMS
+(ams.nust.edu.pk) with a 6-digit code, and the password login above no longer
+works there. Sign in to LMS in your browser instead, then hand moodle-mcp that
+browser session:
+
+```bash
+moodle-mcp login --session
+```
+
+It asks for the `MoodleSession` cookie. In Chrome, on any lms.nust.edu.pk page:
+right-click, Inspect, then Application (behind the » arrow), Cookies,
+`https://lms.nust.edu.pk`, and copy the value of `MoodleSession`. When the
+session ends, sign in again in the browser and repeat. In this mode courses,
+contents, assignments, grades, reading files and submitting all work;
+announcements do not yet.
+
 **3. Connect your agent** (pick yours)
 
 Claude Code:
@@ -168,6 +184,8 @@ reading the documents found three real graded deliverables.
 | `MOODLE_URL` | `https://lms.nust.edu.pk` | Your Moodle site root |
 | `MOODLE_USER` / `MOODLE_PASS` | none | Log in without the prompt (e.g. on a server) |
 | `MOODLE_TOKEN` | none | Use an existing Moodle mobile token directly |
+| `MOODLE_SESSION` | none | Use a signed-in browser's `MoodleSession` cookie |
+| `MOODLE_TZ` | `Asia/Karachi` at NUST | Timezone the LMS pages print dates in (session mode) |
 | `MOODLE_ALLOW_WRITE` | off | `1` lets the agent change things and submit |
 
 ## Privacy and safety
@@ -175,8 +193,8 @@ reading the documents found three real graded deliverables.
 - Everything runs on your own computer and talks only to your university's
   LMS. There is no server in the middle and nothing is sent anywhere else.
 - It signs in through Moodle's official mobile-app web service, the same one
-  the Moodle phone app uses. If your university has turned that off, login will
-  say so.
+  the Moodle phone app uses. If your university has turned that off, use
+  `login --session`, which reads the same pages you see in the browser.
 - The token lives in `~/.cache/moodle-mcp`. Delete that folder to log out.
   Changing your LMS password also revokes it.
 - Read-only unless you turn writing on.

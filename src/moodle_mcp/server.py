@@ -255,6 +255,11 @@ def submit_assignment(assignid: int, filepaths: str, confirm: bool = False) -> s
     missing = [str(p) for p in paths if not p.exists()]
     if missing:
         return f"These files do not exist: {missing}"
+    if m.session:
+        from . import web
+        return ok({"submitted": True, "cmid": assignid,
+                   "files": [p.name for p in paths],
+                   "status": web.submit(m, assignid, paths)})
 
     itemid = 0
     for p in paths:

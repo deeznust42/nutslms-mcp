@@ -16,6 +16,7 @@ from typing import Any
 from .client import Moodle, MoodleError
 from .deadlines import find_dates, upcoming
 from .extract import extract
+from . import web
 
 SCAN_EXT = {".docx", ".pptx", ".pdf", ".doc", ".ppt", ".txt", ".md", ".xlsx"}
 
@@ -54,7 +55,9 @@ def whoami(m: Moodle) -> dict:
 
 def courses(m: Moodle) -> list[dict]:
     out = []
-    for c in m.call("core_enrol_get_users_courses", userid=m.userid):
+    rows = web.courses(m) if m.session else \
+        m.call("core_enrol_get_users_courses", userid=m.userid)
+    for c in rows:
         out.append({
             "id": c["id"],
             "shortname": _clean(c.get("shortname")),
@@ -66,10 +69,12 @@ def courses(m: Moodle) -> list[dict]:
     return out
 
 
-def contents(m: Moodle, courseid: int) -> list[dict]:
+def contents(m: Moodle, courseid: int, with_files: bool = True) -> list[dict]:
     """Course tree: sections -> activities -> attached files."""
     out = []
-    for s in m.call("core_course_get_contents", courseid=courseid):
+    tree = web.course_contents(m, courseid, with_files=with_files) if m.session else \
+        m.call("core_course_get_contents", courseid=courseid)
+    for s in tree:
         mods = []
         for mod in s.get("modules", []):
             files = [{
@@ -96,6 +101,8 @@ def contents(m: Moodle, courseid: int) -> list[dict]:
 
 
 def assignments(m: Moodle, courseids: list[int] | None = None) -> list[dict]:
+    if m.session:
+        return _assignments_web(m, courseids)
     ids = courseids or [c["id"] for c in courses(m)]
     data = m.call("mod_assign_get_assignments", courseids=ids)
     out = []
@@ -116,7 +123,42 @@ def assignments(m: Moodle, courseids: list[int] | None = None) -> list[dict]:
     return out
 
 
+def _assignments_web(m: Moodle, courseids: list[int] | None) -> list[dict]:
+    """Session mode: find assignments on the course pages, then read each one.
+
+    Here the "assignid" is the activity id (cmid), since that is what the pages
+    are keyed by; submission_status and submit_assignment accept it."""
+    from concurrent.futures import ThreadPoolExecutor
+    cs = [c for c in courses(m) if not courseids or c["id"] in courseids]
+    found = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        trees = pool.map(lambda c: contents(m, c["id"], with_files=False), cs)
+        for c, tree in zip(cs, trees):
+            found += [(c, mod) for sec in tree for mod in sec["modules"]
+                      if mod["type"] == "assign" and mod["cmid"]]
+        pages = list(pool.map(lambda x: web.assign_page(m, x[1]["cmid"]), found))
+    out = []
+    for (c, mod), a in zip(found, pages):
+        out.append({
+            "course": c["shortname"], "courseid": c["id"],
+            "assignid": mod["cmid"], "cmid": mod["cmid"],
+            "name": mod["name"], "duedate": _ts(a["duedate"]),
+            "cutoffdate": _ts(a["cutoffdate"]),
+            "allowsubmissionsfrom": _ts(a["allowsubmissionsfromdate"]),
+            "maxattempts": None, "intro": mod.get("description"),
+            "status": a["status"],
+        })
+    return out
+
+
 def submission_status(m: Moodle, assignid: int) -> dict:
+    if m.session:
+        a = web.assign_page(m, assignid)
+        return {"assignid": assignid, "status": a["status"] or "nosubmission",
+                "gradingstatus": a["gradingstatus"], "submitted_at": a["last_modified"],
+                "files": [{"filename": f, "size": None} for f in a["files"]],
+                "grade": a["grade"], "can_edit": a["can_submit"],
+                "can_submit": a["can_submit"], "time_remaining": a["time_remaining"]}
     d = m.call("mod_assign_get_submission_status", assignid=assignid)
     last = d.get("lastattempt") or {}
     sub = last.get("submission") or {}
@@ -144,6 +186,12 @@ def grades(m: Moodle, courseid: int | None = None) -> list[dict]:
     out = []
     ids = [courseid] if courseid else [c["id"] for c in courses(m)]
     for cid in ids:
+        if m.session:
+            try:
+                out.extend(web.grades(m, cid))
+            except MoodleError as e:
+                out.append({"courseid": cid, "error": str(e)})
+            continue
         try:
             d = m.call("gradereport_user_get_grade_items",
                        courseid=cid, userid=m.userid)
@@ -168,6 +216,8 @@ def grades(m: Moodle, courseid: int | None = None) -> list[dict]:
 
 def announcements(m: Moodle, courseids: list[int] | None = None,
                   limit: int = 10) -> list[dict]:
+    if m.session:
+        raise MoodleError("announcements are not available with a browser session yet")
     ids = courseids or [c["id"] for c in courses(m)]
     forums = m.call("mod_forum_get_forums_by_courses", courseids=ids)
     out = []
@@ -331,9 +381,10 @@ def agenda(m: Moodle, days: int = 30, deep: bool = True,
             continue
         d = dt.date.fromisoformat(a["duedate"][:10])
         if ref - dt.timedelta(days=7) <= d <= horizon:
-            st = {}
+            st = {"status": a.get("status")} if m.session else {}
             try:
-                st = submission_status(m, a["assignid"])
+                if not m.session:
+                    st = submission_status(m, a["assignid"])
             except MoodleError:
                 pass
             items.append({
