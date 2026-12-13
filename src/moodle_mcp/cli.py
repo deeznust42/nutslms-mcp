@@ -62,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ams-login", help="sign in through NUST AMS: password from "
                        "~/.config/moodle-mcp/ams.env, then you read the check image")
     p.add_argument("--code", help="the text from the check image (second step)")
+    p.add_argument("--new", action="store_true",
+                   help="ask for a fresh check image (does not attempt a sign-in)")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                   help="machine-readable output (image path and state)")
     sub.add_parser("whoami", help="show the logged-in account")
     sub.add_parser("keepalive", help="touch a browser session so it does not time out "
                                      "(run from cron every 20 minutes)")
@@ -99,16 +103,26 @@ def main(argv: list[str] | None = None) -> int:
         from . import ams
         try:
             if args.code:
-                who = ams.finish(m, args.code)
+                r = ams.finish(m, args.code)
+            elif args.new:
+                r = ams.refresh(m)
             else:
                 r = ams.start(m)
-                if not r["done"]:
-                    print(f"Check image saved to {r['image']}. Read it, then run: "
-                          "moodle-mcp ams-login --code <text>")
-                    return 2
-                who = r
-            _DEAD_FLAG.unlink(missing_ok=True)
-            print(f"Signed in as {who.get('fullname') or who.get('userid')}. "
+            if not r.get("done"):
+                variants = sorted(ams.CACHE.glob("ams-check*"))
+                if args.json:
+                    r["variants"] = [str(v) for v in variants]
+                    print(json.dumps(r, ensure_ascii=False))
+                else:
+                    if r.get("error"):
+                        print(f"Not accepted: {r['error']}", file=sys.stderr)
+                    print(f"Check image: {r['image']}")
+                    for v in variants:
+                        if str(v) != str(r["image"]):
+                            print(f"  (also: {v})")
+                    print("Read it, then run: moodle-mcp ams-login --code <text>")
+                return 2
+            print(f"Signed in as {r.get('fullname') or r.get('userid')}. "
                   "LMS session cached.")
             return 0
         except MoodleError as e:

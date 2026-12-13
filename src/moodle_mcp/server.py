@@ -207,6 +207,72 @@ def whats_new(days: int = 7) -> str:
 
 
 # --------------------------------------------------------------------------
+# Sign-in (NUST AMS) and session keepalive
+# --------------------------------------------------------------------------
+
+@mcp.tool()
+@guard
+def sign_in_start() -> str:
+    """Start signing in to NUST's LMS through AMS when the session has expired.
+
+    Uses the username and password saved in ~/.config/moodle-mcp/ams.env,
+    submits them, then saves the check (CAPTCHA) image and returns its path as
+    JSON. Open that image with your own vision and read the text, then call
+    sign_in_finish with it. `done: true` means you are already signed in.
+    """
+    from . import ams
+    r = ams.start(Moodle())
+    if r.get("done"):
+        return ok({"done": True, "user": r.get("fullname") or r.get("userid")})
+    return ok({"done": False, "image": r["image"],
+               "next": "view the image, then call sign_in_finish(code=<text>)"})
+
+
+@mcp.tool()
+@guard
+def sign_in_finish(code: str) -> str:
+    """Finish AMS sign-in with the text read from the sign_in_start image.
+
+    If AMS rejects the text it returns a fresh image to read; call this again
+    with the new text. `done: true` means the LMS session is renewed and cached.
+    """
+    from . import ams
+    r = ams.finish(Moodle(), code)
+    if r.get("done"):
+        return ok({"done": True, "user": r.get("fullname") or r.get("userid")})
+    return ok({"done": False, "image": r["image"], "error": r.get("error"),
+               "next": "view the new image, then call sign_in_finish again"})
+
+
+@mcp.tool()
+@guard
+def sign_in_new_picture() -> str:
+    """Ask AMS for a fresh check image when the current one is hard to read.
+
+    Does not attempt a sign-in and does not count as a wrong answer. Returns the
+    new image path; read it and call sign_in_finish."""
+    from . import ams
+    r = ams.refresh(Moodle())
+    return ok({"done": False, "image": r["image"],
+               "next": "view the new image, then call sign_in_finish(code=<text>)"})
+
+
+@mcp.tool()
+@guard
+def keepalive() -> str:
+    """Touch the LMS session so it does not idle out; reports minutes left.
+
+    Run this on a schedule (cron or a scheduled task) while using a browser
+    session. It does not sign in; use sign_in_start if the session is gone."""
+    m = M()
+    if not m.session:
+        return ok({"alive": True, "mode": "token", "minutes_left": None})
+    m.ajax("core_session_touch")
+    left = m.ajax("core_session_time_remaining")["timeremaining"]
+    return ok({"alive": True, "mode": "session", "minutes_left": left // 60})
+
+
+# --------------------------------------------------------------------------
 # Escape hatch + writes
 # --------------------------------------------------------------------------
 

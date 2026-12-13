@@ -80,9 +80,28 @@ announcements do not yet.
 
 Or skip the browser: put `NUST_USER=` and `NUST_PASS=` in
 `~/.config/moodle-mcp/ams.env` (created mode 600 on first run), then run
-`moodle-mcp ams-login`. It signs in to AMS, saves the check image it shows
-and stops; you read the image and run `moodle-mcp ams-login --code <text>`.
-Add `NTFY_URL=` there to get a push when `keepalive` finds the session gone.
+`moodle-mcp ams-login`. It signs in to AMS, submits your saved password, and
+saves the check (CAPTCHA) image — as a raw copy, an enlarged one, and a
+noise-stripped one for a vision model — then prints its path:
+
+```bash
+$ moodle-mcp ams-login
+Check image: /home/you/.cache/moodle-mcp/ams-check-clean.png
+
+$ moodle-mcp ams-login --code 4f7k2p
+Signed in as Your Name. LMS session cached.
+```
+
+Point your agent at that image (it reads the 6 characters, case-sensitive) and
+hand it the text, or open it yourself. That renews the LMS session. If the text
+is wrong, AMS shows a new image and `ams-login` saves it, so just try again;
+`ams-login --new` asks for a fresh picture without burning an attempt, and
+`--json` gives the image paths as JSON. The picture expires after ~2 minutes,
+and `--code` notices when it has rotated and returns a fresh one instead of
+failing silently. Over MCP the same steps are the `sign_in_start`,
+`sign_in_new_picture` and `sign_in_finish` tools, so a cloud agent with vision
+can recover the session on its own when `keepalive` reports it dead. Add
+`NTFY_URL=` there to get a push when that happens.
 
 **3. Connect your agent** (pick yours)
 
