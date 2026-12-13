@@ -78,6 +78,12 @@ after an hour, so keep it busy with a cron job:
 contents, assignments, grades, reading files and submitting all work;
 announcements do not yet.
 
+Or skip the browser: put `NUST_USER=` and `NUST_PASS=` in
+`~/.config/moodle-mcp/ams.env` (created mode 600 on first run), then run
+`moodle-mcp ams-login`. It signs in to AMS, saves the check image it shows
+and stops; you read the image and run `moodle-mcp ams-login --code <text>`.
+Add `NTFY_URL=` there to get a push when `keepalive` finds the session gone.
+
 **3. Connect your agent** (pick yours)
 
 Claude Code:

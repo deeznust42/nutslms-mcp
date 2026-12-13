@@ -42,6 +42,10 @@ def _print(data, as_json: bool) -> None:
     print(json.dumps(data, indent=2, default=str, ensure_ascii=False))
 
 
+from .client import CACHE as _CACHE
+_DEAD_FLAG = _CACHE / "session-dead.flag"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="moodle-mcp",
@@ -55,6 +59,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--session", nargs="?", const="", metavar="COOKIE",
                    help="use a signed-in browser's MoodleSession cookie instead "
                         "(for sites that sign in through a portal, like NUST's AMS)")
+    p = sub.add_parser("ams-login", help="sign in through NUST AMS: password from "
+                       "~/.config/moodle-mcp/ams.env, then you read the check image")
+    p.add_argument("--code", help="the text from the check image (second step)")
     sub.add_parser("whoami", help="show the logged-in account")
     sub.add_parser("keepalive", help="touch a browser session so it does not time out "
                                      "(run from cron every 20 minutes)")
@@ -88,6 +95,26 @@ def main(argv: list[str] | None = None) -> int:
 
     m = Moodle(url=args.url)
 
+    if args.cmd == "ams-login":
+        from . import ams
+        try:
+            if args.code:
+                who = ams.finish(m, args.code)
+            else:
+                r = ams.start(m)
+                if not r["done"]:
+                    print(f"Check image saved to {r['image']}. Read it, then run: "
+                          "moodle-mcp ams-login --code <text>")
+                    return 2
+                who = r
+            _DEAD_FLAG.unlink(missing_ok=True)
+            print(f"Signed in as {who.get('fullname') or who.get('userid')}. "
+                  "LMS session cached.")
+            return 0
+        except MoodleError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+
     try:
         if args.cmd == "login" and args.session is not None:
             cookie = args.session or os.environ.get("MOODLE_SESSION") or \
@@ -110,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             m.ajax("core_session_touch")
             left = m.ajax("core_session_time_remaining")["timeremaining"]
+            _DEAD_FLAG.unlink(missing_ok=True)
             print(f"Session alive, {left // 60} minutes until it would time out.")
             return 0
         if args.cmd == "whoami":
@@ -138,6 +166,11 @@ def main(argv: list[str] | None = None) -> int:
             print(lms.read_file(m, h["fileurl"], h["filename"])["text"])
     except MoodleError as e:
         print(f"error: {e}", file=sys.stderr)
+        if args.cmd == "keepalive" and "expired" in str(e) and not _DEAD_FLAG.exists():
+            from . import ams
+            if ams.notify("LMS session died. Tell Claude \"lms login\" to sign in again."):
+                _DEAD_FLAG.parent.mkdir(parents=True, exist_ok=True)
+                _DEAD_FLAG.touch()
         return 1
     return 0
 
